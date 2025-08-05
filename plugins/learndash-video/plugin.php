@@ -25,13 +25,21 @@ add_action('wp_head', function() {
 
 // Simple DOM injection approach - run in footer
 add_action('wp_footer', function() {
-    // Only run on single lesson pages
-    if (!is_singular('sfwd-lessons')) {
-        echo "<!-- Not a lesson page -->\n";
+    // Handle both lesson pages and course pages
+    if (is_singular('sfwd-lessons')) {
+        echo "<!-- This IS a lesson page! -->\n";
+        inject_single_lesson_video();
+    } elseif (is_singular('sfwd-courses')) {
+        echo "<!-- This IS a course page! -->\n";
+        inject_course_accordion_videos();
+    } else {
+        echo "<!-- Not a lesson or course page -->\n";
         return;
     }
-    
-    echo "<!-- This IS a lesson page! -->\n";
+});
+
+// Function to inject video on single lesson page
+function inject_single_lesson_video() {
     
     $lesson_id = get_the_ID();
     $lesson_settings = learndash_get_setting($lesson_id);
@@ -91,10 +99,20 @@ add_action('wp_footer', function() {
                 
                 const videoDiv = document.createElement('div');
                 videoDiv.innerHTML = <?php echo json_encode($video_html); ?>;
-                videoDiv.style.marginBottom = '20px';
-                videoDiv.style.backgroundColor = '#f0f0f0';
-                videoDiv.style.padding = '10px';
-                videoDiv.style.border = '2px solid #007cba';
+                videoDiv.style.marginBottom = '10px';
+                videoDiv.style.backgroundColor = '#f9f9f9';
+                videoDiv.style.padding = '8px';
+                videoDiv.style.border = '1px solid #ddd';
+                videoDiv.style.borderRadius = '4px';
+                
+                // Make iframe responsive
+                const iframe = videoDiv.querySelector('iframe');
+                if (iframe) {
+                    iframe.style.width = '100%';
+                    iframe.style.height = 'auto';
+                    iframe.style.aspectRatio = '16/9';
+                    iframe.style.minHeight = '300px';
+                }
                 
                 target.insertBefore(videoDiv, target.firstChild);
                 console.log('📺 Video injected successfully!');
@@ -109,7 +127,133 @@ add_action('wp_footer', function() {
     });
     </script>
     <?php
-});
+}
+
+// Function to inject videos in course page accordion
+function inject_course_accordion_videos() {
+    $course_id = get_the_ID();
+    
+    // Get all lessons in this course
+    $lessons = learndash_get_course_lessons_list($course_id);
+    
+    if (empty($lessons)) {
+        echo "<!-- No lessons found in course -->\n";
+        return;
+    }
+    
+    echo "<!-- Found " . count($lessons) . " lessons in course -->\n";
+    
+    // Prepare lesson video data for JavaScript
+    $lesson_videos = array();
+    
+    foreach ($lessons as $lesson) {
+        $lesson_id = $lesson['post']->ID;
+        $lesson_settings = learndash_get_setting($lesson_id);
+        $video_url = !empty($lesson_settings['lesson_video_url']) ? $lesson_settings['lesson_video_url'] : '';
+        $video_enabled = !empty($lesson_settings['lesson_video_enabled']);
+        
+        if (!empty($video_url) && $video_enabled) {
+            // Generate YouTube embed
+            if (strpos($video_url, 'youtu.be') !== false || strpos($video_url, 'youtube.com') !== false) {
+                preg_match('/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/', $video_url, $matches);
+                if (!empty($matches[1])) {
+                    $video_id = $matches[1];
+                    $video_html = '<div class="ld-video"><iframe width="100%" height="450" src="https://www.youtube.com/embed/' . esc_attr($video_id) . '" frameborder="0" allowfullscreen></iframe></div>';
+                    
+                    $lesson_videos[$lesson_id] = array(
+                        'url' => $video_url,
+                        'html' => $video_html,
+                        'slug' => $lesson['post']->post_name
+                    );
+                }
+            }
+        }
+    }
+    
+    if (empty($lesson_videos)) {
+        echo "<!-- No videos to inject in course -->\n";
+        return;
+    }
+    
+    echo "<!-- Found " . count($lesson_videos) . " videos to inject -->\n";
+    
+    // JavaScript to inject videos into accordion
+    ?>
+    <script>
+    console.log('🎥 Course Page: Injecting " . count($lesson_videos) . " videos into accordion...');
+    
+    const lessonVideos = <?php echo json_encode($lesson_videos); ?>;
+    
+    document.addEventListener('DOMContentLoaded', function() {
+        console.log('📄 Course DOM loaded, searching for lesson accordion items...');
+        
+        // Wait a bit for Elementor/LearnDash to fully render
+        setTimeout(function() {
+            Object.keys(lessonVideos).forEach(function(lessonId) {
+                const videoData = lessonVideos[lessonId];
+                
+                // Try to find the topic accordion for this lesson
+                const topicListSelectors = [
+                    `.ld-topic-list-${lessonId}`,
+                    `.ld-table-list-items.ld-topic-list-${lessonId}`,
+                    `#ld-topic-list-${lessonId}`
+                ];
+                
+                let topicList = null;
+                for (let selector of topicListSelectors) {
+                    topicList = document.querySelector(selector);
+                    if (topicList) {
+                        console.log('✅ Found topic accordion for lesson ' + lessonId + ':', selector);
+                        break;
+                    }
+                }
+                
+                if (topicList && !topicList.querySelector('.ld-lesson-video-injection')) {
+                    // Create video wrapper that looks like a topic item
+                    const videoWrapper = document.createElement('div');
+                    videoWrapper.className = 'ld-table-list-item ld-lesson-video-injection';
+                    videoWrapper.style.marginBottom = '10px';
+                    videoWrapper.style.backgroundColor = '#f9f9f9';
+                    videoWrapper.style.padding = '12px';
+                    videoWrapper.style.border = '1px solid #ddd';
+                    videoWrapper.style.borderRadius = '4px';
+                    
+                    // Create video container
+                    const videoDiv = document.createElement('div');
+                    videoDiv.innerHTML = videoData.html;
+                    
+                    // Fix iframe styling to prevent tiny grey square
+                    const iframe = videoDiv.querySelector('iframe');
+                    if (iframe) {
+                        iframe.style.width = '100%';
+                        iframe.style.height = '450px'; // Increased height for better visibility
+                        iframe.style.maxWidth = '100%';
+                        iframe.style.display = 'block';
+                        iframe.removeAttribute('height'); // Remove conflicting height attribute
+                    }
+                    
+                    videoWrapper.appendChild(videoDiv);
+                    
+                    // Insert as the first element in the topic list
+                    topicList.insertBefore(videoWrapper, topicList.firstChild);
+                    console.log('📺 Video injected as first element in topic accordion for lesson ' + lessonId);
+                    
+                    injected = true;
+                } else if (!topicList) {
+                    console.warn('❌ Could not find topic accordion for lesson ' + lessonId);
+                } else {
+                    console.log('ℹ️ Video already exists for lesson ' + lessonId);
+                }
+                
+                if (!injected) {
+                    console.warn('❌ Could not find injection point for lesson ' + lessonId);
+                }
+            });
+        }, 1000); // Wait 1 second for accordion to render
+    });
+    </script>
+    <?php
+}
 
 // Plugin is active and working
 
